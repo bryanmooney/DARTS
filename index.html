@@ -1,0 +1,806 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>X01 Darts Scorer</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="X01">
+  <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png">
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 12px; }
+    h1 { font-size: 18px; margin: 0 0 12px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 10px; margin: 10px 0; }
+    .muted { color: #666; font-size: 12px; }
+    input, button, select { font-size: 16px; padding: 8px; }
+    button { cursor: pointer; }
+    .players { display: grid; grid-template-columns: 1fr; gap: 10px; }
+    @media (min-width: 700px) {
+      .players { grid-template-columns: 1fr 1fr; }
+    }
+    .pill { display: inline-block; border: 1px solid #ddd; border-radius: 999px; padding: 4px 8px; font-size: 12px; }
+    .active { border-color: #333; }
+    .danger { border-color: #c33; color: #c33; }
+    .ok { border-color: #3a3; color: #3a3; }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .grid button { width: 100%; }
+    .big { font-size: 18px; padding: 10px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .spacer { flex: 1; }
+    .disabled { opacity: .5; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <h1>X01 Darts Scorer</h1>
+
+  <div class="card">
+    <div class="row">
+      <label>Start:</label>
+      <select id="startScore">
+        <option>301</option>
+        <option selected>501</option>
+        <option>701</option>
+        <option>1001</option>
+      </select>
+
+      <label class="row" style="gap:6px;">
+        <input type="checkbox" id="doubleOut" />
+        Double Out
+      </label>
+
+      <label class="row" style="gap:6px;">
+        <input type="checkbox" id="masterOut" />
+        Master Out
+      </label>
+
+      <span class="muted">(Master Out includes double or triple to finish)</span>
+    </div>
+
+    <div style="height:8px"></div>
+
+    <div class="row">
+      <label>Players (comma-separated):</label>
+      <input id="playerNames" style="flex:1; min-width:240px" placeholder="Bryan, Cierra" />
+      <button id="newGameBtn">New Game</button>
+      <button id="resetBtn" class="danger">Reset Scores</button>
+    </div>
+
+    <div style="height:8px"></div>
+    <div class="muted">
+      Input options per dart: use buttons, or type like <span class="mono">T20</span>, <span class="mono">D16</span>, <span class="mono">20</span>, <span class="mono">25</span>, <span class="mono">BULL</span>, <span class="mono">0</span>.
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div class="pill active" id="turnPill">Turn: <span id="turnPlayerName">—</span></div>
+      <div class="pill" id="scorePill">Remaining: <span id="turnPlayerRemaining">—</span></div>
+      <div class="spacer"></div>
+      <button id="undoDartBtn">Undo Dart</button>
+      <button id="undoTurnBtn">Undo Turn</button>
+      <button id="nextPlayerBtn" class="big">Next Player</button>
+    </div>
+
+    <div style="height:10px"></div>
+
+    <div class="row">
+      <label>Dart:</label>
+      <input id="dartInput" placeholder="e.g. T20, D16, 20, BULL" />
+      <button id="addDartBtn">Add</button>
+      <span class="muted">Up to 3 darts per turn. Bust auto-handled.</span>
+    </div>
+
+    <div style="height:10px"></div>
+
+    <div class="row">
+      <div class="pill">This turn: <span id="turnDarts" class="mono">—</span></div>
+      <div class="pill">Turn total: <span id="turnTotal" class="mono">0</span></div>
+      <div class="pill" id="bustPill" style="display:none;">BUST</div>
+      <div class="pill ok" id="winPill" style="display:none;">WIN</div>
+    </div>
+
+    <div style="height:12px"></div>
+
+    <div class="grid" id="quickButtons">
+      <!-- injected -->
+    </div>
+
+    <div style="height:10px"></div>
+    <div class="row muted">
+      Quick buttons: Singles 1–20, plus D/T presets, 25, Bull, Miss.
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div class="pill">Game log (latest first)</div>
+      <button id="clearLogBtn">Clear Log</button>
+      <button id="exportBtn">Export JSON</button>
+      <button id="importBtn">Import JSON</button>
+      <input type="file" id="importFile" accept="application/json" style="display:none;" />
+    </div>
+    <div id="log" class="mono" style="margin-top:10px; font-size:12px; white-space:pre-wrap;"></div>
+  </div>
+
+  <div class="card">
+    <div class="pill">Players</div>
+    <div class="players" id="players"></div>
+  </div>
+
+<script>
+(() => {
+  // ---------- Utilities ----------
+  const $ = (id) => document.getElementById(id);
+
+  const clampInt = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+
+  function nowISO() {
+    return new Date().toISOString();
+  }
+
+  function deepClone(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  // Parse a dart input token into {label, points, multiplier, base, isBull, isDouble, isTriple}
+  function parseDartToken(raw) {
+    if (!raw) return null;
+    const s = raw.trim().toUpperCase();
+
+    if (s === "0" || s === "MISS" || s === "M") {
+      return { label: "MISS", points: 0, multiplier: 0, base: 0, isBull: false, isDouble: false, isTriple: false };
+    }
+    if (s === "BULL" || s === "DBULL" || s === "50") {
+      return { label: "BULL", points: 50, multiplier: 2, base: 25, isBull: true, isDouble: true, isTriple: false };
+    }
+    if (s === "25" || s === "SBULL") {
+      return { label: "25", points: 25, multiplier: 1, base: 25, isBull: true, isDouble: false, isTriple: false };
+    }
+
+    // Patterns: T20, D16, S20, or plain 20
+    const m = s.match(/^([SDT])?(\d{1,2})$/);
+    if (!m) return null;
+
+    const multChar = m[1] || "S";
+    const base = parseInt(m[2], 10);
+    if (Number.isNaN(base)) return null;
+    if (base < 1 || base > 20) return null;
+
+    const mult = multChar === "D" ? 2 : (multChar === "T" ? 3 : 1);
+    const points = base * mult;
+    return {
+      label: (multChar === "S" ? "" : multChar) + String(base),
+      points,
+      multiplier: mult,
+      base,
+      isBull: false,
+      isDouble: mult === 2,
+      isTriple: mult === 3
+    };
+  }
+
+  function formatDarts(darts) {
+    if (!darts.length) return "—";
+    return darts.map(d => d.label).join(" ");
+  }
+
+  // Finish rules:
+  // - If neither doubleOut nor masterOut: exact 0 wins.
+  // - If doubleOut: last dart must be double (including bull=50).
+  // - If masterOut: last dart must be double OR triple (including bull=50 counts as double).
+  function isValidFinish({ remainingBefore, dart, remainingAfter, doubleOut, masterOut }) {
+    if (remainingAfter !== 0) return false;
+    if (!doubleOut && !masterOut) return true;
+
+    if (doubleOut) {
+      return dart.isDouble; // bull is double as defined
+    }
+    if (masterOut) {
+      return dart.isDouble || dart.isTriple;
+    }
+    return true;
+  }
+
+  // ---------- State ----------
+  let state = null;
+  let history = []; // snapshots for undo turn
+
+  function defaultState() {
+    return {
+      version: 1,
+      createdAt: nowISO(),
+      startScore: 501,
+      rules: { doubleOut: false, masterOut: false },
+      players: [],
+      currentPlayerIndex: 0,
+      currentTurn: {
+        startOfTurnRemaining: null,
+        darts: [],
+        busted: false,
+        won: false
+      },
+      finished: false,
+      winnerIndex: null,
+      log: []
+    };
+  }
+
+  function makePlayers(names, startScore) {
+    return names.map((name, idx) => ({
+      id: String(idx + 1),
+      name: name.trim() || `Player ${idx + 1}`,
+      remaining: startScore,
+      legsWon: 0,
+      turns: 0,
+      dartsThrown: 0,
+      avgPerTurn: 0,
+      lastTurnScore: 0
+    }));
+  }
+
+  function pushLog(msg) {
+    state.log.unshift(`[${new Date().toLocaleTimeString()}] ${msg}`);
+    renderLog();
+  }
+
+  function saveLocal() {
+    try {
+      localStorage.setItem("x01_scorer_state", JSON.stringify(state));
+      localStorage.setItem("x01_scorer_history", JSON.stringify(history));
+    } catch (e) { /* ignore */ }
+  }
+
+  function loadLocal() {
+    try {
+      const s = localStorage.getItem("x01_scorer_state");
+      const h = localStorage.getItem("x01_scorer_history");
+      if (s) state = JSON.parse(s);
+      if (h) history = JSON.parse(h);
+    } catch (e) { /* ignore */ }
+  }
+
+  function clearLocal() {
+    try {
+      localStorage.removeItem("x01_scorer_state");
+      localStorage.removeItem("x01_scorer_history");
+    } catch (e) { /* ignore */ }
+  }
+
+  function ensureTurnInitialized() {
+    const p = getCurrentPlayer();
+    if (!p) return;
+    if (state.currentTurn.startOfTurnRemaining === null) {
+      state.currentTurn.startOfTurnRemaining = p.remaining;
+    }
+  }
+
+  function getCurrentPlayer() {
+    return state.players[state.currentPlayerIndex] || null;
+  }
+
+  function snapshotForUndoTurn() {
+    history.push(deepClone(state));
+    // Keep history small
+    if (history.length > 100) history.shift();
+  }
+
+  // ---------- Core Actions ----------
+  function newGameFromUI() {
+    const startScore = parseInt($("startScore").value, 10) || 501;
+    const doubleOut = $("doubleOut").checked;
+    const masterOut = $("masterOut").checked;
+
+    const rawNames = $("playerNames").value.trim();
+    const names = rawNames
+      ? rawNames.split(",").map(s => s.trim()).filter(Boolean)
+      : ["Player 1"];
+
+    state = defaultState();
+    state.startScore = startScore;
+    state.rules.doubleOut = !!doubleOut;
+    state.rules.masterOut = !!masterOut;
+    if (state.rules.doubleOut) state.rules.masterOut = false; // doubleOut takes precedence
+    state.players = makePlayers(names, startScore);
+    state.currentPlayerIndex = 0;
+    state.currentTurn = { startOfTurnRemaining: state.players[0].remaining, darts: [], busted: false, won: false };
+    state.finished = false;
+    state.winnerIndex = null;
+    history = [];
+    clearLocal();
+    pushLog(`New game: ${startScore}, players: ${names.join(", ")}, rules: ${ruleLabel()}`);
+    renderAll();
+    saveLocal();
+  }
+
+  function resetScores() {
+    if (!state) return;
+    snapshotForUndoTurn();
+    state.players.forEach(p => {
+      p.remaining = state.startScore;
+      p.turns = 0;
+      p.dartsThrown = 0;
+      p.avgPerTurn = 0;
+      p.lastTurnScore = 0;
+    });
+    state.finished = false;
+    state.winnerIndex = null;
+    state.currentPlayerIndex = 0;
+    state.currentTurn = { startOfTurnRemaining: state.players[0].remaining, darts: [], busted: false, won: false };
+    pushLog(`Scores reset to ${state.startScore}.`);
+    renderAll();
+    saveLocal();
+  }
+
+  function addDart(token) {
+    if (!state || state.finished) return;
+
+    ensureTurnInitialized();
+    const p = getCurrentPlayer();
+    if (!p) return;
+
+    if (state.currentTurn.won) return;
+    if (state.currentTurn.darts.length >= 3) return;
+
+    const dart = parseDartToken(token);
+    if (!dart) {
+      pushLog(`Invalid dart input: "${token}"`);
+      return;
+    }
+
+    // Save snapshot for undo turn before first dart of the turn only
+    if (state.currentTurn.darts.length === 0) {
+      snapshotForUndoTurn();
+    }
+
+    const startRemain = state.currentTurn.startOfTurnRemaining;
+    const remainingBefore = currentTurnRemainingPreview();
+    const remainingAfter = remainingBefore - dart.points;
+
+    // Bust conditions:
+    // - Remaining goes below 0
+    // - Remaining becomes 1 when double-out is required (classic)
+    // - Remaining becomes 0 but finish is invalid for double/master out
+    let busted = false;
+    let won = false;
+
+    if (remainingAfter < 0) {
+      busted = true;
+    } else if (state.rules.doubleOut && remainingAfter === 1) {
+      busted = true;
+    } else if (remainingAfter === 0) {
+      const okFinish = isValidFinish({
+        remainingBefore,
+        dart,
+        remainingAfter,
+        doubleOut: state.rules.doubleOut,
+        masterOut: state.rules.masterOut
+      });
+      if (okFinish) {
+        won = true;
+      } else {
+        busted = true;
+      }
+    }
+
+    // Apply dart to turn
+    state.currentTurn.darts.push(dart);
+
+    if (busted) {
+      state.currentTurn.busted = true;
+      // Restore player's remaining to start of turn
+      p.remaining = startRemain;
+      pushLog(`${p.name} threw ${dart.label} → BUST (reset to ${startRemain})`);
+      renderAll();
+      saveLocal();
+      return;
+    }
+
+    // Not busted: update remaining
+    p.remaining = remainingAfter;
+    pushLog(`${p.name} threw ${dart.label} → remaining ${p.remaining}`);
+
+    if (won) {
+      state.currentTurn.won = true;
+      state.finished = true;
+      state.winnerIndex = state.currentPlayerIndex;
+      p.legsWon += 1;
+      pushLog(`${p.name} WINS!`);
+      finalizeTurnStats(p, /*busted*/false, /*won*/true);
+      renderAll();
+      saveLocal();
+      return;
+    }
+
+    // If 3 darts used and no bust/win, finalize stats on "Next Player"
+    renderAll();
+    saveLocal();
+  }
+
+  function currentTurnRemainingPreview() {
+    const p = getCurrentPlayer();
+    if (!p) return 0;
+
+    // If busted already, preview shows start-of-turn remaining
+    if (state.currentTurn.busted) return state.currentTurn.startOfTurnRemaining;
+
+    // Otherwise use player's current remaining (already updated per dart)
+    return p.remaining;
+  }
+
+  function undoDart() {
+    if (!state || state.finished) return;
+
+    const p = getCurrentPlayer();
+    if (!p) return;
+
+    // If no darts in current turn, nothing to do
+    if (!state.currentTurn.darts.length) return;
+
+    // If the turn is busted, we just remove the last dart and recompute from snapshot (cleanest)
+    // Or if the turn already won (shouldn't happen if finished), same idea.
+    // We'll recompute by replaying darts from start-of-turn remaining.
+    const removed = state.currentTurn.darts.pop();
+
+    // Recompute from start-of-turn
+    const startRemain = state.currentTurn.startOfTurnRemaining;
+    p.remaining = startRemain;
+    state.currentTurn.busted = false;
+    state.currentTurn.won = false;
+
+    for (const d of state.currentTurn.darts) {
+      const before = p.remaining;
+      const after = before - d.points;
+
+      let busted = false;
+      let won = false;
+
+      if (after < 0) busted = true;
+      else if (state.rules.doubleOut && after === 1) busted = true;
+      else if (after === 0) {
+        const ok = isValidFinish({
+          remainingBefore: before,
+          dart: d,
+          remainingAfter: after,
+          doubleOut: state.rules.doubleOut,
+          masterOut: state.rules.masterOut
+        });
+        if (ok) won = true;
+        else busted = true;
+      }
+
+      if (busted) {
+        state.currentTurn.busted = true;
+        p.remaining = startRemain;
+        break;
+      } else {
+        p.remaining = after;
+        if (won) {
+          state.currentTurn.won = true;
+          state.finished = true;
+          state.winnerIndex = state.currentPlayerIndex;
+          break;
+        }
+      }
+    }
+
+    pushLog(`${p.name}: undo dart ${removed.label}`);
+    renderAll();
+    saveLocal();
+  }
+
+  function undoTurn() {
+    if (!state) return;
+    if (!history.length) return;
+
+    const prev = history.pop();
+    state = prev;
+    pushLog(`Undo turn.`);
+    renderAll();
+    saveLocal();
+  }
+
+  function finalizeTurnStats(player, busted, won) {
+    // Called when a turn ends (Next Player) or on win.
+    const darts = state.currentTurn.darts;
+    const turnScore = busted ? 0 : darts.reduce((sum, d) => sum + d.points, 0);
+
+    player.turns += 1;
+    player.dartsThrown += darts.length;
+    player.lastTurnScore = turnScore;
+
+    // average per turn based on scored points (bust counts as 0)
+    const totalScored = (player.avgPerTurn * (player.turns - 1)) + turnScore;
+    player.avgPerTurn = totalScored / player.turns;
+  }
+
+  function nextPlayer() {
+    if (!state || state.finished) return;
+    const p = getCurrentPlayer();
+    if (!p) return;
+
+    // Finalize turn stats (unless no darts thrown)
+    if (state.currentTurn.darts.length > 0) {
+      finalizeTurnStats(p, state.currentTurn.busted, state.currentTurn.won);
+    }
+
+    // Move to next player
+    state.currentPlayerIndex = (state.currentPlayerIndex + 1) % state.players.length;
+    const np = getCurrentPlayer();
+
+    state.currentTurn = {
+      startOfTurnRemaining: np.remaining,
+      darts: [],
+      busted: false,
+      won: false
+    };
+
+    pushLog(`Next: ${np.name}`);
+    renderAll();
+    saveLocal();
+  }
+
+  function ruleLabel() {
+    if (state.rules.doubleOut) return "Double Out";
+    if (state.rules.masterOut) return "Master Out";
+    return "Straight Out";
+  }
+
+  // ---------- Rendering ----------
+  function renderPlayers() {
+    const wrap = $("players");
+    wrap.innerHTML = "";
+
+    state.players.forEach((p, idx) => {
+      const div = document.createElement("div");
+      div.className = "card";
+      const isActive = idx === state.currentPlayerIndex && !state.finished;
+      const isWinner = state.finished && idx === state.winnerIndex;
+
+      const header = document.createElement("div");
+      header.className = "row";
+      header.innerHTML = `
+        <div class="pill ${isActive ? "active" : ""} ${isWinner ? "ok" : ""}">
+          ${escapeHtml(p.name)} ${isWinner ? "🏆" : ""}
+        </div>
+        <div class="pill">Remaining: <span class="mono">${p.remaining}</span></div>
+        <div class="pill">Last turn: <span class="mono">${p.lastTurnScore}</span></div>
+      `;
+      div.appendChild(header);
+
+      const stats = document.createElement("div");
+      stats.className = "row muted";
+      stats.style.marginTop = "8px";
+      stats.innerHTML = `
+        <div class="pill">Turns: <span class="mono">${p.turns}</span></div>
+        <div class="pill">Darts: <span class="mono">${p.dartsThrown}</span></div>
+        <div class="pill">Avg/turn: <span class="mono">${p.turns ? p.avgPerTurn.toFixed(1) : "—"}</span></div>
+        <button data-jump="${idx}">Go</button>
+      `;
+      div.appendChild(stats);
+
+      stats.querySelector("button").addEventListener("click", () => {
+        if (state.finished) return;
+        state.currentPlayerIndex = idx;
+        state.currentTurn = {
+          startOfTurnRemaining: state.players[idx].remaining,
+          darts: [],
+          busted: false,
+          won: false
+        };
+        pushLog(`Jumped to ${state.players[idx].name}`);
+        renderAll();
+        saveLocal();
+      });
+
+      wrap.appendChild(div);
+    });
+  }
+
+  function renderTurn() {
+    const p = getCurrentPlayer();
+    if (!p) return;
+
+    $("turnPlayerName").textContent = p.name;
+    $("turnPlayerRemaining").textContent = p.remaining;
+
+    $("turnDarts").textContent = formatDarts(state.currentTurn.darts);
+    const turnTotal = state.currentTurn.busted ? 0 : state.currentTurn.darts.reduce((s, d) => s + d.points, 0);
+    $("turnTotal").textContent = String(turnTotal);
+
+    $("bustPill").style.display = state.currentTurn.busted ? "inline-block" : "none";
+    $("winPill").style.display = (state.finished && state.winnerIndex === state.currentPlayerIndex) ? "inline-block" : "none";
+
+    // Disable controls if finished
+    const disabled = state.finished ? "disabled" : "";
+    $("nextPlayerBtn").className = "big " + disabled;
+    $("addDartBtn").className = disabled;
+    $("undoDartBtn").className = disabled;
+    $("dartInput").disabled = state.finished;
+
+    // Update rule toggles reflecting precedence
+    $("doubleOut").checked = state.rules.doubleOut;
+    $("masterOut").checked = state.rules.masterOut;
+    $("startScore").value = String(state.startScore);
+  }
+
+  function renderLog() {
+    $("log").textContent = state.log.slice(0, 60).join("\n");
+  }
+
+  function renderQuickButtons() {
+    const wrap = $("quickButtons");
+    wrap.innerHTML = "";
+
+    const buttons = [];
+
+    // Common quick buttons
+    buttons.push({ label: "MISS", value: "MISS" });
+    buttons.push({ label: "25", value: "25" });
+    buttons.push({ label: "BULL", value: "BULL" });
+    buttons.push({ label: "D20", value: "D20" });
+    buttons.push({ label: "T20", value: "T20" });
+    buttons.push({ label: "D16", value: "D16" });
+    buttons.push({ label: "T19", value: "T19" });
+    buttons.push({ label: "D10", value: "D10" });
+    buttons.push({ label: "T18", value: "T18" });
+
+    // Then singles 1-20
+    for (let i = 1; i <= 20; i++) {
+      buttons.push({ label: String(i), value: String(i) });
+    }
+
+    // Render
+    buttons.forEach(b => {
+      const btn = document.createElement("button");
+      btn.textContent = b.label;
+      btn.addEventListener("click", () => addDart(b.value));
+      wrap.appendChild(btn);
+    });
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      "\"": "&quot;",
+      "'": "&#39;"
+    }[c]));
+  }
+
+  function renderAll() {
+    renderTurn();
+    renderPlayers();
+    renderLog();
+  }
+
+  // ---------- Import/Export ----------
+  function exportJSON() {
+    const blob = new Blob([JSON.stringify({ state, history }, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "x01_scorer_backup.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function importJSONFile(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const obj = JSON.parse(reader.result);
+        if (!obj || !obj.state) throw new Error("Invalid file.");
+        state = obj.state;
+        history = obj.history || [];
+        pushLog("Imported backup.");
+        renderAll();
+        saveLocal();
+      } catch (e) {
+        alert("Import failed: " + e.message);
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  // ---------- Wire UI ----------
+  function bindUI() {
+    $("newGameBtn").addEventListener("click", newGameFromUI);
+    $("resetBtn").addEventListener("click", () => {
+      if (confirm("Reset all scores?")) resetScores();
+    });
+
+    $("addDartBtn").addEventListener("click", () => {
+      const v = $("dartInput").value;
+      $("dartInput").value = "";
+      addDart(v);
+    });
+
+    $("dartInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        $("addDartBtn").click();
+      }
+    });
+
+    $("undoDartBtn").addEventListener("click", undoDart);
+    $("undoTurnBtn").addEventListener("click", undoTurn);
+    $("nextPlayerBtn").addEventListener("click", nextPlayer);
+
+    $("clearLogBtn").addEventListener("click", () => {
+      state.log = [];
+      renderLog();
+      saveLocal();
+    });
+
+    $("exportBtn").addEventListener("click", exportJSON);
+    $("importBtn").addEventListener("click", () => $("importFile").click());
+    $("importFile").addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) importJSONFile(file);
+      e.target.value = "";
+    });
+
+    // Rules change live (only affects future darts, not rewriting history)
+    $("doubleOut").addEventListener("change", () => {
+      state.rules.doubleOut = $("doubleOut").checked;
+      if (state.rules.doubleOut) state.rules.masterOut = false;
+      renderTurn();
+      saveLocal();
+      pushLog(`Rules set: ${ruleLabel()}`);
+    });
+    $("masterOut").addEventListener("change", () => {
+      state.rules.masterOut = $("masterOut").checked;
+      if (state.rules.masterOut) state.rules.doubleOut = false;
+      renderTurn();
+      saveLocal();
+      pushLog(`Rules set: ${ruleLabel()}`);
+    });
+    $("startScore").addEventListener("change", () => {
+      const v = parseInt($("startScore").value, 10);
+      state.startScore = clampInt(v || 501, 1, 5000);
+      saveLocal();
+      pushLog(`Start score set to ${state.startScore} (applies on New Game / Reset).`);
+    });
+  }
+
+  // ---------- Boot ----------
+  function boot() {
+    loadLocal();
+    if (!state) {
+      state = defaultState();
+      // default initial game
+      state.startScore = 501;
+      state.rules.doubleOut = false;
+      state.rules.masterOut = false;
+      state.players = makePlayers(["Player 1"], state.startScore);
+      state.currentPlayerIndex = 0;
+      state.currentTurn = { startOfTurnRemaining: state.players[0].remaining, darts: [], busted: false, won: false };
+      history = [];
+      pushLog("Ready.");
+    }
+
+    // reflect UI text fields
+    $("startScore").value = String(state.startScore);
+    $("doubleOut").checked = state.rules.doubleOut;
+    $("masterOut").checked = state.rules.masterOut;
+    if (state.players && state.players.length) {
+      $("playerNames").value = state.players.map(p => p.name).join(", ");
+    }
+
+    renderQuickButtons();
+    bindUI();
+    renderAll();
+    saveLocal();
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>
